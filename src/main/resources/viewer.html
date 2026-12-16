@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Indoor positioning - true vs estimated path</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-1: #ffffff;
+  --surface-2: #f6f6f6;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e4e4e4;
+  --wall: #8a8a8a;
+  --series-1: #257de0; /* true path */
+  --series-2: #f47230; /* estimate */
+  --accent-soft: #cce3fd;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-1: #191919; --surface-2: #232323;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #333333; --wall: #8f8f8f;
+    --series-1: #338ced; --series-2: #e76624; --accent-soft: #0e3d7e;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --surface-1: #191919; --surface-2: #232323;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #333333; --wall: #8f8f8f;
+  --series-1: #338ced; --series-2: #e76624; --accent-soft: #0e3d7e;
+}
+body { margin: 0; }
+.viz-root { background: var(--surface-1); color: var(--text-primary); font: 14px/1.4 system-ui, sans-serif; min-height: 100vh; padding: 16px 24px; box-sizing: border-box; }
+h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+.sub { color: var(--text-secondary); margin-bottom: 12px; }
+.tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.tile { background: var(--surface-2); border-radius: 8px; padding: 8px 14px; min-width: 110px; }
+.tile .v { font-size: 22px; font-weight: 600; }
+.tile .k { color: var(--text-secondary); font-size: 12px; }
+.controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.tabs button, .controls button { font: inherit; border: 1px solid var(--grid); background: var(--surface-2); color: var(--text-primary); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.tabs button[aria-pressed="true"] { border-color: var(--series-1); box-shadow: inset 0 0 0 1px var(--series-1); }
+.legend { display: flex; gap: 16px; color: var(--text-primary); }
+.legend span::before { content: ""; display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; background: var(--c); }
+input[type=range] { flex: 1; min-width: 240px; }
+canvas { display: block; width: 100%; border-radius: 8px; background: var(--surface-1); }
+#errWrap { position: relative; margin-top: 12px; }
+#err { width: 100%; height: 180px; display: block; }
+#tip { position: absolute; pointer-events: none; background: var(--surface-2); border: 1px solid var(--grid); border-radius: 6px; padding: 4px 8px; font-size: 12px; display: none; white-space: nowrap; }
+table { border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+td, th { padding: 2px 10px; text-align: right; border-bottom: 1px solid var(--grid); }
+.note { color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1 id="title"></h1>
+  <div class="sub" id="subtitle"></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="controls">
+    <div class="tabs" id="tabs" role="group" aria-label="Floor"></div>
+    <div class="legend"><span style="--c:var(--series-1)">True path</span><span style="--c:var(--series-2)">Estimated path</span></div>
+    <button id="theme" type="button">Toggle dark mode</button>
+  </div>
+  <div class="controls">
+    <button id="play" type="button">Play</button>
+    <input id="time" type="range" min="0" max="1000" value="1000" aria-label="Time">
+    <span id="clock"></span>
+  </div>
+  <canvas id="map" aria-label="Floor plan with true and estimated paths"></canvas>
+  <div id="errWrap">
+    <svg id="err" role="img" aria-label="Horizontal error over time"></svg>
+    <div id="tip"></div>
+  </div>
+  <div class="controls"><button id="tableBtn" type="button">Show data table</button></div>
+  <div id="table"></div>
+  <div class="note">All data is simulated from a made-up floor plan. Walls are drawn thicker the more Wi-Fi attenuation they cause.
+    Squares mark access points, triangles stairs, circles elevators. Shaded bands in the error chart are true floor transitions.</div>
+</div>
+<script>
+const DATA = /*__DATA__*/null;
+(function () {
+  const root = document.documentElement;
+  const css = n => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(n).trim();
+  const fmt = (v, d = 1) => Number(v).toFixed(d);
+  const S = DATA.summary;
+  document.getElementById('title').textContent = `${DATA.building} - seed ${DATA.seed}`;
+  document.getElementById('subtitle').textContent =
+    `${fmt(S.duration, 0)} s walk, ${fmt(S.pathLength, 0)} m, ${S.trueTransitions} floor changes`;
+  const tiles = [
+    ['Median error', fmt(S.median, 2) + ' m'], ['p90 error', fmt(S.p90, 2) + ' m'], ['Max error', fmt(S.max, 1) + ' m'],
+    ['Floor accuracy', fmt(100 * S.floorAccuracy, 1) + '%'], ['Floor changes found', S.matched + ' / ' + S.trueTransitions],
+    ['Steps (detected / true)', S.detectedSteps + ' / ' + S.trueSteps]];
+  document.getElementById('tiles').innerHTML = tiles.map(([k, v]) => `<div class="tile"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
+
+  const tEnd = DATA.truth[DATA.truth.length - 1][0];
+  let floor = DATA.truth[0][3], tNow = tEnd, playing = false;
+
+  // floor tabs
+  const tabs = document.getElementById('tabs');
+  DATA.floors.forEach(f => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = f.name; b.dataset.f = f.index;
+    b.onclick = () => { floor = f.index; draw(); };
+    tabs.appendChild(b);
+  });
+
+  const canvas = document.getElementById('map');
+  function draw() {
+    tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.f === floor)));
+    const F = DATA.floors[floor];
+    const W = canvas.clientWidth, pad = 16;
+    const sc = (W - 2 * pad) / (F.maxX - F.minX);
+    const H = (F.maxY - F.minY) * sc + 2 * pad;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.height = H + 'px';
+    const g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const X = x => pad + (x - F.minX) * sc, Y = y => H - pad - (y - F.minY) * sc; // north up
+    g.lineCap = 'round';
+    g.strokeStyle = css('--wall');
+    F.walls.forEach(w => { g.lineWidth = Math.max(1, Math.min(4, w[4] / 5)); g.beginPath(); g.moveTo(X(w[0]), Y(w[1])); g.lineTo(X(w[2]), Y(w[3])); g.stroke(); });
+    g.fillStyle = css('--text-secondary');
+    DATA.aps.filter(a => a[2] === floor).forEach(a => g.fillRect(X(a[0]) - 3, Y(a[1]) - 3, 6, 6));
+    DATA.connectors.forEach(c => c.stops.filter(s => s[0] === floor).forEach(s => {
+      g.beginPath();
+      if (c.type === 'ELEVATOR') g.arc(X(s[1]), Y(s[2]), 5, 0, 7);
+      else { g.moveTo(X(s[1]), Y(s[2]) - 6); g.lineTo(X(s[1]) - 5, Y(s[2]) + 4); g.lineTo(X(s[1]) + 5, Y(s[2]) + 4); g.closePath(); }
+      g.fill();
+    }));
+    const path = (pts, color, width) => {
+      g.strokeStyle = color; g.lineWidth = width; g.lineJoin = 'round';
+      let open = false; g.beginPath();
+      pts.forEach(p => {
+        if (p[0] > tNow || p[3] !== floor) { open = false; return; }
+        if (!open) { g.moveTo(X(p[1]), Y(p[2])); open = true; } else g.lineTo(X(p[1]), Y(p[2]));
+      });
+      g.stroke();
+    };
+    path(DATA.truth, css('--series-1'), 2);
+    path(DATA.est, css('--series-2'), 2);
+    const at = (pts) => { let r = null; for (const p of pts) { if (p[0] > tNow) break; r = p; } return r; };
+    const tp = at(DATA.truth), ep = at(DATA.est);
+    const marker = (p, color, label, dy) => {
+      if (!p || p[3] !== floor) return;
+      g.fillStyle = color; g.strokeStyle = css('--surface-1'); g.lineWidth = 2;
+      g.beginPath(); g.arc(X(p[1]), Y(p[2]), 6, 0, 7); g.fill(); g.stroke();
+      g.fillStyle = css('--text-primary'); g.font = '12px system-ui'; g.fillText(label, X(p[1]) + 9, Y(p[2]) + dy);
+    };
+    if (ep && ep[4] > 0) { g.strokeStyle = css('--series-2'); g.globalAlpha = 0.35; g.lineWidth = 1; if (ep[3] === floor) { g.beginPath(); g.arc(X(ep[1]), Y(ep[2]), ep[4] * sc, 0, 7); g.stroke(); } g.globalAlpha = 1; }
+    marker(tp, css('--series-1'), 'True', -8);      // label above
+    marker(ep, css('--series-2'), 'Estimate', 18);  // label below, so close markers do not collide
+    document.getElementById('clock').textContent =
+      `t = ${fmt(tNow, 0)} s` + (tp ? `, true floor ${DATA.floors[tp[3]].name}` : '') + (ep ? `, estimated floor ${DATA.floors[ep[3]].name}` : '');
+    drawErr();
+  }
+
+  // error-over-time chart (single series: no legend; crosshair tooltip)
+  const svg = document.getElementById('err'), tip = document.getElementById('tip');
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  let ex, ey, eW, eH, padL = 44, padB = 24, padT = 8;
+  function drawErr() {
+    eW = svg.clientWidth; eH = svg.clientHeight;
+    svg.setAttribute('viewBox', `0 0 ${eW} ${eH}`);
+    svg.innerHTML = '';
+    const E = DATA.errors, maxE = Math.max(5, ...E.map(e => e[1]));
+    const yMax = Math.ceil(maxE / 5) * 5;
+    ex = t => padL + (t / tEnd) * (eW - padL - 8);
+    ey = v => padT + (1 - v / yMax) * (eH - padT - padB);
+    DATA.transitions.forEach(tr => svg.appendChild(el('rect', { x: ex(tr[0]), y: padT, width: Math.max(1, ex(tr[1]) - ex(tr[0])), height: eH - padT - padB, fill: css('--accent-soft') })));
+    for (let v = 0; v <= yMax; v += yMax / 5) {
+      svg.appendChild(el('line', { x1: padL, x2: eW - 8, y1: ey(v), y2: ey(v), stroke: css('--grid'), 'stroke-width': 1 }));
+      const t = el('text', { x: padL - 6, y: ey(v) + 4, 'text-anchor': 'end', fill: css('--text-secondary'), 'font-size': 11 }); t.textContent = v + ' m'; svg.appendChild(t);
+    }
+    for (let s = 0; s <= tEnd; s += 60) {
+      const t = el('text', { x: ex(s), y: eH - 6, 'text-anchor': 'middle', fill: css('--text-secondary'), 'font-size': 11 }); t.textContent = s + ' s'; svg.appendChild(t);
+    }
+    const d = E.map((e, i) => (i ? 'L' : 'M') + ex(e[0]).toFixed(1) + ' ' + ey(e[1]).toFixed(1)).join(' ');
+    svg.appendChild(el('path', { d, fill: 'none', stroke: css('--series-2'), 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+    svg.appendChild(el('line', { x1: ex(tNow), x2: ex(tNow), y1: padT, y2: eH - padB, stroke: css('--text-secondary'), 'stroke-width': 1, 'stroke-dasharray': '3 3' }));
+    const lbl = el('text', { x: padL + 6, y: padT + 12, 'text-anchor': 'start', fill: css('--text-secondary'), 'font-size': 11 });
+    lbl.textContent = 'Horizontal error vs. truth (1 Hz)'; svg.appendChild(lbl);
+  }
+  svg.addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect(), mx = ev.clientX - r.left;
+    const t = (mx - padL) / (eW - padL - 8) * tEnd;
+    let best = null; for (const e of DATA.errors) if (!best || Math.abs(e[0] - t) < Math.abs(best[0] - t)) best = e;
+    if (!best) return;
+    drawErr();
+    svg.appendChild(el('line', { x1: ex(best[0]), x2: ex(best[0]), y1: padT, y2: eH - padB, stroke: css('--text-primary'), 'stroke-width': 1 }));
+    svg.appendChild(el('circle', { cx: ex(best[0]), cy: ey(best[1]), r: 4, fill: css('--series-2'), stroke: css('--surface-1'), 'stroke-width': 2 }));
+    tip.style.display = 'block';
+    tip.style.left = Math.min(eW - 160, ex(best[0]) + 10) + 'px'; tip.style.top = '4px';
+    tip.textContent = `t ${fmt(best[0], 0)} s: error ${fmt(best[1], 2)} m, floor ${best[2] ? 'correct' : 'wrong'}`;
+  });
+  svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; drawErr(); });
+  svg.addEventListener('click', ev => { const r = svg.getBoundingClientRect(); tNow = Math.max(0, Math.min(tEnd, (ev.clientX - r.left - padL) / (eW - padL - 8) * tEnd)); slider.value = tNow / tEnd * 1000; draw(); });
+
+  const slider = document.getElementById('time');
+  slider.oninput = () => { tNow = slider.value / 1000 * tEnd; followFloor(); draw(); };
+  function followFloor() { let p = null; for (const q of DATA.truth) { if (q[0] > tNow) break; p = q; } if (p) floor = p[3]; }
+  document.getElementById('play').onclick = function () {
+    playing = !playing; this.textContent = playing ? 'Pause' : 'Play';
+    if (playing && tNow >= tEnd) tNow = 0;
+    let last = performance.now();
+    const step = now => { if (!playing) return; tNow = Math.min(tEnd, tNow + (now - last) / 1000 * 20); last = now; slider.value = tNow / tEnd * 1000; followFloor(); draw(); if (tNow < tEnd) requestAnimationFrame(step); else { playing = false; document.getElementById('play').textContent = 'Play'; } };
+    requestAnimationFrame(step);
+  };
+  document.getElementById('theme').onclick = () => {
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark'; draw();
+  };
+  document.getElementById('tableBtn').onclick = function () {
+    const t = document.getElementById('table');
+    if (t.innerHTML) { t.innerHTML = ''; this.textContent = 'Show data table'; return; }
+    this.textContent = 'Hide data table';
+    const rows = DATA.errors.filter((e, i) => i % 5 === 0).map(e => `<tr><td>${fmt(e[0], 0)}</td><td>${fmt(e[1], 2)}</td><td>${e[2] ? 'yes' : 'no'}</td></tr>`).join('');
+    t.innerHTML = `<table><thead><tr><th>t (s)</th><th>error (m)</th><th>floor correct</th></tr></thead><tbody>${rows}</tbody></table>`;
+  };
+  window.addEventListener('resize', draw);
+  followFloor();
+  draw();
+})();
+</script>
+</body>
+</html>
