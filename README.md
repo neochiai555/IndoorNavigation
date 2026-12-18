@@ -1,4 +1,4 @@
-# Indoor positioning engine + building signal simulator
+# Project IndoorNavigation - Indoor positioning engine + building signal simulator
 
 A pedestrian indoor-positioning engine (step detection, heading, floor-plan-constrained particle
 filter, barometric floor-change detection), tested against a deterministic simulator of
